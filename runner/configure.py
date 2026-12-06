@@ -10,8 +10,8 @@ REPO = BASELINE_REPO if BASELINE_REPO.is_dir() else ROOT.parent / "src" / "ufo"
 def model_environment():
     config = json.loads((ROOT / "model.local.json").read_text(encoding="utf-8-sig"))
     key = os.environ.get("UFO_API_KEY") or config.get("api_key", "")
-    if not key or key == "PASTE_YOUR_API_KEY_HERE":
-        raise ValueError("Fill api_key in ufo_baseline/model.local.json first.")
+    if not key or key in {"PASTE_YOUR_API_KEY_HERE", "REPLACE_WITH_YOUR_API_KEY"}:
+        raise ValueError("Fill api_key in runner/model.local.json first.")
     env = os.environ.copy()
     model = os.environ.get("UFO_MODEL") or config["model"]
     base = config["api_base"].rstrip("/")

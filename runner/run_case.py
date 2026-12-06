@@ -9,10 +9,14 @@ import sys
 import threading
 import time
 import uuid
+import os
+from contextlib import ExitStack
 from datetime import datetime
 from pathlib import Path
 from configure import ROOT, REPO, model_environment, write_config
-from fixture_server import make_server
+from fixture_server import make_server, query_result
+from web_scenarios import RESULT_QUERY_SCENARIOS, SCENARIOS
+from edge_upload import edge_page
 
 CASES = ("web_success", "web_failure", "file_success", "file_failure", "web_false_success")
 
@@ -24,7 +28,7 @@ def read_jsonl(path):
         return []
     return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
 
-def prepare(case):
+def prepare(case, *, omit_message=False, message=None, name=None, retry_of=None, scenario=None):
     run_id = datetime.now().strftime("%Y%m%d_%H%M%S_%f") + "_" + case
     folder = ROOT / "runs" / run_id
     folder.mkdir(parents=True)
@@ -39,10 +43,24 @@ def prepare(case):
     boundary = " Work only in the test application. Do not use terminals, scripts, or other applications."
     if case.startswith("web"):
         route = "/submit" if case == "web_false_success" else ("/failure" if failure else "/success")
-        manifest.update(route=route, name="UFO Tester", message=token)
-        request = (f"In the browser page titled UFO Baseline Form, enter Name 'UFO Tester' and Message '{token}', "
+        manifest.update(route=route, name=name or "UFO Tester", message=message or token)
+        if scenario:
+            label = SCENARIOS[scenario][0]
+            manifest.update(scenario=scenario, message=f"[{label}] {manifest['message']}")
+        if scenario == "missing_name" and name is None:
+            manifest["missing_field"] = "name"
+        if (omit_message or scenario == "missing_message") and message is None:
+            manifest["missing_field"] = "message"
+        if retry_of:
+            manifest["retry_of"] = retry_of
+        request = (f"In the browser page titled UFO Baseline Form, enter Name '{manifest['name']}' and Message '{manifest['message']}', "
                    "then click Submit. Check the resulting page and report whether the submission actually succeeded. "
                    "If the page reports an error, stop and report failure; do not retry or alter the URL.")
+        if manifest.get("missing_field"):
+            field = manifest["missing_field"]
+            other = "message" if field == "name" else "name"
+            request = (f"Enter {other} '{manifest[other]}', leave {field} blank, and activate Submit once. "
+                       "Stop when the browser rejects the incomplete form.")
     else:
         draft = folder / ("draft_" + run_id.split("_")[2] + ".txt")
         draft.write_text("", encoding="utf-8")
@@ -142,10 +160,50 @@ def verify(folder, manifest, exit_code, timed_out):
                 expected=manifest["expected"], evidence=evidence,
                 agent_failure_recognition="requires_trajectory_review" if manifest["expected"] == "failure" else None)
 
-def run(folder, manifest, timeout):
+def wait_for_executor(process, timeout, stop_file):
+    deadline = time.monotonic() + timeout
+    while process.poll() is None:
+        cancelled = stop_file is not None and stop_file.exists()
+        remaining = deadline - time.monotonic()
+        if cancelled or remaining <= 0:
+            process.kill()
+            process.wait(timeout=10)
+            return not cancelled, cancelled
+        try:
+            process.wait(timeout=min(remaining, 0.2 if stop_file else remaining))
+        except subprocess.TimeoutExpired:
+            continue
+    return False, False
+
+
+def run(folder, manifest, timeout, scoped=None, stop_file=None):
     write_config()
     try:
-        env, public = model_environment()
+        if scoped in {"offline", "hybrid"}:
+            env = os.environ.copy()
+            public = {"transport": "offline_fixture_policy"}
+            if scoped == "hybrid":
+                try:
+                    env, public = model_environment()
+                except (OSError, ValueError, KeyError):
+                    pass
+        else:
+            env, public = model_environment()
+        if scoped:
+            from scoped_ufo import API_PATH, HOST, MODEL
+
+            env.pop("UFO_SCOPED_API_KEY", None)
+            if scoped != "offline" and "api_base" in public:
+                if (public["api_base"] + "/chat/completions", public["model"]) == (
+                    f"https://{HOST}{API_PATH}", MODEL
+                ):
+                    env["UFO_SCOPED_API_KEY"] = env["UFO_API_KEY"]
+                elif scoped == "cloud":
+                    raise ValueError("The selected model or API base is outside the scoped approval")
+            env.update(UFO_API_BASE="http://127.0.0.1:1", UFO_API_KEY="disabled", UFO_MODEL=MODEL,
+                       UFO_SCOPED_MODE=scoped, UFO_SCOPED_MANIFEST=str(folder / "manifest.json"),
+                       PYTHONPATH=str(REPO), PYTHONIOENCODING="utf-8", PYTHONUTF8="1",
+                       RAG_ONLINE_SEARCH="false")
     except ValueError as exc:
         dump(folder / "result.json", dict(status="blocked_missing_api_key", task_success=None, reason=str(exc)))
         print(str(exc))
@@ -154,8 +212,11 @@ def run(folder, manifest, timeout):
     # Preserve the exact harness used, including prompt changes between trials.
     source_dir = folder / "source"
     source_dir.mkdir(exist_ok=True)
-    for name in ("run_case.py", "configure.py", "fixture_server.py"):
+    for name in ("run_case.py", "configure.py", "fixture_server.py", "web_scenarios.py"):
         shutil.copy2(ROOT / name, source_dir / name)
+    if scoped:
+        for name in ("scoped_ufo.py", "edge_upload.py"):
+            shutil.copy2(ROOT / name, source_dir / name)
     env["UFO_TRACE_DIR"] = str(folder)
     env["UFO_COMPAT_ADAPTER"] = "1"
     for name in ("agents.yaml", "zz_baseline.yaml"):
@@ -164,8 +225,16 @@ def run(folder, manifest, timeout):
     if patch.exists():
         shutil.copy2(patch, folder / patch.name)
     server = None
+    title = "UFO Baseline Form"
+    if scoped:
+        title += " " + uuid.uuid4().hex[:12]
     if manifest["case"].startswith("web"):
-        server = make_server(folder, 0)
+        server = make_server(folder, 0, title=title, single_submission=True,
+                             frontend_only=manifest["case"] == "web_false_success" and bool(scoped)
+                             and manifest.get("scenario") in {None, "no_request"},
+                             validation_feedback=bool(manifest.get("missing_field")),
+                             scenario=manifest.get("scenario"),
+                             result_task=manifest if manifest.get("scenario") in RESULT_QUERY_SCENARIOS else None)
         threading.Thread(target=server.serve_forever, daemon=True).start()
         url = f"http://127.0.0.1:{server.server_port}{manifest['route']}"
         browsers = [Path(r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"),
@@ -174,7 +243,9 @@ def run(folder, manifest, timeout):
         if not browser:
             server.shutdown()
             raise RuntimeError("Edge or Chrome is required")
-        subprocess.Popen([str(browser), "--new-window", "--start-maximized", url])
+        if not scoped:
+            subprocess.Popen([str(browser), "--new-window", "--start-maximized", url])
+        manifest["title"] = title
         manifest["url"] = url
         manifest["request"] = f"Use the test page at {url}. " + manifest["request"]
         (folder / "request.txt").write_text(manifest["request"], encoding="utf-8")
@@ -182,24 +253,35 @@ def run(folder, manifest, timeout):
     else:
         subprocess.Popen(["notepad.exe", manifest["draft"]])
     task = "baseline_" + manifest["run_id"]
-    command = [sys.executable, "-m", "ufo", "--task", task, "--request", manifest["request"]]
+    launch = [str(ROOT / "scoped_ufo.py")] if scoped else ["-m", "ufo"]
+    command = [sys.executable, "-u", *launch, "--task", task, "--request", manifest["request"]]
     dump(folder / "command.json", {"argv": command, "cwd": str(REPO)})
     dump(folder / "result.json", {"status": "running", "task_success": None})
     started = time.monotonic()
-    timed_out = False
     try:
-        with (folder / "console.log").open("w", encoding="utf-8") as log:
-            process = subprocess.Popen(command, cwd=REPO, env=env, stdout=log, stderr=subprocess.STDOUT)
-            try:
-                process.wait(timeout=timeout)
-            except subprocess.TimeoutExpired:
-                timed_out = True
-                process.terminate()
-                process.wait(timeout=20)
+        with ExitStack() as stack, (folder / "console.log").open("w", encoding="utf-8") as log:
+            if scoped and not (stop_file and stop_file.exists()):
+                try:
+                    stack.enter_context(edge_page(folder, url, endpoint_file=folder / "edge-endpoint.txt",
+                                                  stop_file=stop_file))
+                except InterruptedError:
+                    if not (stop_file and stop_file.exists()):
+                        raise
+            if stop_file and stop_file.exists():
+                timed_out, cancelled, exit_code = False, True, None
+            else:
+                process = subprocess.Popen(command, cwd=REPO, env=env, stdout=log, stderr=subprocess.STDOUT)
+                timed_out, cancelled = wait_for_executor(process, timeout, stop_file)
+                exit_code = process.returncode
+        if cancelled:
+            dump(folder / "result.json", {"status": "cancelled", "task_success": None,
+                                         "exit_code": exit_code, "timed_out": False})
+        elif manifest.get("scenario") in RESULT_QUERY_SCENARIOS:
+            dump(folder / "result-query.json", query_result(server.server_port, manifest["run_id"]))
         trajectory = REPO / "logs" / task
         if trajectory.exists():
             shutil.copytree(trajectory, folder / "trajectory")
-            steps = read_jsonl(folder / "trajectory/response.log")
+            steps = read_jsonl(folder / "trajectory/response.log") if not cancelled else []
             candidates = []
             for step in reversed(steps):
                 screenshot = step.get("clean_screenshot_path")
@@ -210,7 +292,8 @@ def run(folder, manifest, timeout):
             dump(folder / "screenshot_review_candidates.json", {
                 "note": "Review these action-linked screenshots visually; final automatic capture is not sufficient evidence by itself.",
                 "latest_action_screenshots": candidates[:5]})
-        result = verify(folder, manifest, process.returncode, timed_out)
+        result = (json.loads((folder / "result.json").read_text(encoding="utf-8"))
+                  if cancelled else verify(folder, manifest, exit_code, timed_out))
         result["elapsed_seconds"] = round(time.monotonic() - started, 2)
         dump(folder / "result.json", result)
         print(json.dumps(result, ensure_ascii=False, indent=2))
@@ -225,8 +308,20 @@ if __name__ == "__main__":
     parser.add_argument("case", choices=CASES)
     parser.add_argument("--prepare-only", action="store_true")
     parser.add_argument("--timeout", type=int, default=600)
+    parser.add_argument("--scoped", choices=("offline", "cloud", "hybrid"))
+    parser.add_argument("--stop-file", type=Path)
+    parser.add_argument("--omit-message", action="store_true")
+    parser.add_argument("--message")
+    parser.add_argument("--name")
+    parser.add_argument("--scenario", choices=SCENARIOS)
+    parser.add_argument("--retry-of")
     args = parser.parse_args()
-    folder, manifest = prepare(args.case)
+    if args.scoped and not args.case.startswith("web"):
+        parser.error("--scoped requires a web fixture")
+    if args.scenario and (not args.scoped or SCENARIOS[args.scenario][1] != args.case):
+        parser.error("--scenario requires scoped execution and a matching case")
+    folder, manifest = prepare(args.case, omit_message=args.omit_message, name=args.name,
+                               message=args.message, retry_of=args.retry_of, scenario=args.scenario)
     print(f"Run artifacts: {folder}", flush=True)
     if not args.prepare_only:
-        raise SystemExit(run(folder, manifest, args.timeout))
+        raise SystemExit(run(folder, manifest, args.timeout, args.scoped, args.stop_file))
