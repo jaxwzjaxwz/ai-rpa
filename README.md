@@ -1,62 +1,64 @@
-# AI-RPA 网页任务演示台
+# AI-RPA 共用仓库
 
-基于 Microsoft UFO 的 Windows 演示台，覆盖网页表单执行、独立后端核验、人工处理与任务轨迹查询。测试网页和业务存储在本机，后端通过 `127.0.0.1` 提供服务。
+本仓库用于三人协作交付 AI-RPA 系统，当前基于 Microsoft UFO 完成了一次网页表单正常提交的端到端样例。仓库包含源码、运行脚本、接口说明和代表性运行证据。
 
-## 启动
+## 当前验证结果
 
-准备 Windows、可交互桌面、Microsoft Edge 和包含 Tkinter 的 Python 3.12。在仓库根目录执行：
+- 模型：阿里云百炼 `qwen3-vl-plus`。
+- 运行编号：`20261113_215341_131065_web_success`。
+- UFO 结果：`task_succeeded`，退出码 0，6 条操作记录，21 张截图，终端状态 `FINISH`。
+- 独立结果检查：后端收到一次匹配字段的 POST，HTTP 200，`accepted=true`；提交记录保存在 `example/web_success_accepted_submissions.jsonl`。
 
-```powershell
-py -3.12 -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -r requirements-lock.txt
-```
+## 目录说明
 
-双击根目录的 `AI-RPA演示台.cmd`。选择「实时 UFO」、案例及子场景，再点击「运行新样例」。历史回放按案例筛选本演示台已有的运行记录，选中即可查看截图、核验证据和日志。
+| 目录 | 用途 |
+|---|---|
+| **目录**                  | **用途**                                     |
+| ----------------------- | ------------------------------------------ |
+| `src/ufo/`              | Microsoft UFO 源码、配置示例、测试和资源                |
+| `runner/`               | 统一运行入口、配置生成、网页测试工具和环境检查脚本                  |
+| `checker/`              | 网页提交和文件落盘检查器                    |
+| `trajectory/`           | UFO 原始轨迹转换器和统一轨迹 schema               |
+| `examples/web_success/` | 脱敏后的网页成功样例：结果 JSON、后端事件、控制台日志、响应日志和 21 张截图 |
+| `docs/`                 | 环境、接口和交付说明                                 |
+| `tests/`                | 共用仓库级测试预留位置                                |
+| `config/`               | 本地配置模板；真实密钥只能放在未跟踪的 `model.local.json`     |
 
-UFO 优先通过控件名称、类型和可操作状态定位。需要启用多模态备用定位时，将 `config/model.local.example.json` 复制为 `runner/model.local.json`，填写百炼 `qwen3-vl-plus` 配置和密钥。只有本地定位无法唯一确认控件时才调用模型，模型候选仍需通过控件核对。本地固定表单与历史查看无需模型密钥。
+## 安装与运行
 
-## 演示案例
+1. 使用 Python 3.12 创建虚拟环境。
+2. 安装 `requirements-lock.txt` 与 `src/ufo/requirements.txt` 中的依赖。
+3. 复制 `config/model.local.example.json` 为 `runner/model.local.json`，填入模型地址、模型名和 API Key。Git 会忽略该文件。
+4. 按 `runner/run_case.py` 的说明启动本地测试夹具并执行任务。
 
-| 案例 | 子场景 | 预期结果 |
-| --- | --- | --- |
-| 正常提交 | 正常保存 | 1 次匹配提交、1 条匹配保存，任务完成。 |
-| 假成功页面 | 页面显示成功，未给后端发请求 | 0 次匹配提交、0 条匹配保存，任务停止。 |
-| 假成功页面 | 页面显示成功，后端接收到请求，但业务拒绝 | 1 次匹配提交、0 条匹配保存，证据保留拒绝原因。 |
-| 假成功页面 | 页面显示成功，后端接收到请求，但写入失败 | 1 次匹配提交、0 条匹配保存，测试夹具记录模拟写入失败。 |
-| 结果不确定 | 缺少 Name 或缺少 Message | 浏览器拦截，0 次 POST。弹窗允许补填后执行或停止。 |
-| 结果不确定 | 结果查询接口暂时不可用 | 提交后首次查询返回 HTTP 503，任务暂停。点击「继续执行」后按原编号重新查询，查到保存记录才完成。 |
-| 结果不确定 | 提交日志与业务记录冲突 | 弹窗并列显示提交日志和查询响应。人工可重新核验或停止，证据仍冲突时保持暂停。 |
+## 网页提交联合运行
 
-Checker 按任务编号和字段核对提交事件及保存记录。网页提示与系统判定分别展示。**提交前可以补填，提交后只查原记录。** 点击重新核验只发出只读查询，不再发送 POST。实时执行期间也可以终止，已经发出的请求保留在记录中。
-
-## 查询轨迹
-
-点击「按编号查询轨迹」，输入任务编号。查询结果在本地浏览器打开，包含操作步骤和前后截图、异常、验证结果、暂停及人工决定。补填后的执行与原任务显示在同一条时间线，各轮截图可以分开查看。
-
-可用团队提供的样例编号 `20261201_150000_000001_web_anomaly_demo` 查看一条完整异常轨迹。命令行也可以查询：
-
-```powershell
-.\.venv\Scripts\python.exe query.py --task-id 20261201_150000_000001_web_anomaly_demo --step 3
-```
-
-## 命令行与证据目录
-
-以「结果查询接口暂时不可用」为例，首次运行须指定一个新输出目录：
+在仓库根目录使用已安装 UFO 依赖的 Python 执行，输出目录需为新目录。
 
 ```powershell
-.\.venv\Scripts\python.exe runner/run_live.py --scoped hybrid --scenario query_unavailable --out runs/demo-query
-$taskId = (Get-Content runs/demo-query/decision.json -Raw | ConvertFrom-Json).task_id
-.\.venv\Scripts\python.exe runner/run_live.py --out runs/demo-query --task-id $taskId --human continue-check
+python runner/run_live.py --out runs/live_web_success
 ```
 
-演示台实时运行默认写到 `runs/desktop-demo/`。点击「打开证据目录」可查看：
+Runner 启动本地表单并交给 UFO。表单的 `Name` 填写 `UFO Tester`，`Message` 填写本次测试编号，例如 `UFO-20261121_230549_790894_web_success`。独立检查器用这两个值核对服务端事件和已保存的提交记录。
 
-| 文件 | 内容 |
+| 输出 | 内容 |
 | --- | --- |
-| `decision.json`、`check.json`、`verification.json` | 状态、人工处理、核验结论和证据 |
-| `trajectory.json`、`annotations.jsonl`、`steps.csv` | 统一轨迹、异常与状态事件、操作步骤 |
-| `screenshots/`、`raw/trajectory/` | 步骤截图及 UFO 原始日志 |
-| `raw/server_events.jsonl`、`raw/accepted_submissions.jsonl` | 本地后端请求事件和实际写入数据 |
-| `raw/result-query.json` | 查询类案例的首次业务查询响应 |
+| `summary.json`、`check.json` | UFO 结果、后端核验结论及证据 |
+| `trajectory.json`、`steps.csv` | 有截图的步骤、动作及控件目标 |
+| `screenshots/` | 结构化步骤关联的截图 |
+| `raw/trajectory/` | 原始请求和响应日志、截图、UI 控件树 |
+| `raw/server_events.jsonl`、`raw/accepted_submissions.jsonl` | 服务端事件和持久化记录 |
+| `runner.stdout.log`、`runner.stderr.log`、`raw/console.log` | 联合运行和 UFO 日志 |
 
-仓库中的 `runner/` 是执行入口和本地测试夹具，`checker/` 负责独立核验，`trajectory/` 负责转换和展示轨迹，`src/ufo/` 是 UFO 运行时。本地模型配置、虚拟环境和运行产物由 Git 忽略。
+运行 `20261121_230549_790894_web_success` 以 `FINISH` 结束。后端接受并保存 1 次匹配提交，返回 HTTP 200。原始归档含 6 条响应记录和 21 张截图，转换后得到 4 个带截图的步骤和 8 张前后截图。
+
+# 最终目标
+
+完成一套能够交付的 AI-RPA 系统。
+
+## 2026.12.6 更新
+
+- 新增 Windows 网页任务演示台，双击 `AI-RPA演示台.cmd` 启动。支持实时 UFO、历史回放、截图放大和运行日志。
+- 提供正常提交、假成功页面、结果不确定三类共八个场景。Checker 独立核验后端提交与保存记录，页面提示与系统判定分别展示。
+- 支持人工补填、停止任务和提交后只读复查。查询不可用时可按原任务编号继续查询，证据冲突时弹窗并列显示提交日志与业务查询响应。已验证复查前后保持 `POST 1 → 1`。
+- 接入 R3 轨迹。演示台支持按任务编号查询截图、操作、异常、核验、暂停和人工决定。补填后的执行与原任务在同一时间线展示。可查询团队样例 `20261201_150000_000001_web_anomaly_demo`。
