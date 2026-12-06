@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "Unified GUI trajectory (UFO source)",
+  "title": "Unified GUI trajectory (v1.1, UFO source)",
   "type": "object",
   "required": ["schema_version", "task_id", "source", "status", "steps", "outcome"],
   "properties": {
@@ -12,7 +12,7 @@
     "request": { "type": "string" },
     "expected": { "enum": ["success", "failure"] },
     "created_at": { "type": "string" },
-    "status": { "enum": ["success", "failed", "unknown"] },
+    "status": { "enum": ["success", "failed", "uncertain", "aborted", "unknown"] },
     "steps": {
       "type": "array",
       "items": {
@@ -23,6 +23,7 @@
           "agent": { "type": ["string", "null"] },
           "agent_status": { "type": ["string", "null"] },
           "application": { "type": ["string", "null"] },
+          "window": { "type": ["string", "null"] },
           "action": {
             "type": "object",
             "properties": {
@@ -36,7 +37,90 @@
           "result_text": { "type": ["string", "null"] },
           "pre_img": { "type": "string" },
           "post_img": { "type": "string" },
-          "raw_status": { "type": ["string", "null"] }
+          "raw_status": { "type": ["string", "null"] },
+          "anomaly_ids": { "type": "array", "items": { "type": "string" } },
+          "verification": {
+            "type": ["object", "null"],
+            "properties": {
+              "step_id": { "type": "integer" },
+              "at": { "type": ["string", "null"] },
+              "passed": { "type": ["boolean", "null"] },
+              "detail": { "type": ["string", "null"] }
+            }
+          }
+        }
+      }
+    },
+    "anomalies": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "type", "step_id"],
+        "properties": {
+          "id": { "type": "string" },
+          "type": {
+            "enum": [
+              "click_no_effect",
+              "element_not_found",
+              "verification_failed",
+              "false_success",
+              "result_uncertain",
+              "timeout",
+              "app_crash",
+              "wrong_page",
+              "network_error",
+              "unknown"
+            ]
+          },
+          "step_id": { "type": ["integer", "null"] },
+          "at": { "type": ["string", "null"] },
+          "severity": { "enum": ["low", "medium", "high", "critical"] },
+          "detail": { "type": ["string", "null"] },
+          "resolved": { "type": "boolean" },
+          "resolution": { "type": ["string", "null"] }
+        }
+      }
+    },
+    "verifications": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["step_id", "passed"],
+        "properties": {
+          "step_id": { "type": ["integer", "null"] },
+          "at": { "type": ["string", "null"] },
+          "passed": { "type": ["boolean", "null"] },
+          "detail": { "type": ["string", "null"] }
+        }
+      }
+    },
+    "status_history": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["to"],
+        "properties": {
+          "at": { "type": ["string", "null"] },
+          "from": { "type": ["string", "null"] },
+          "to": { "enum": ["created", "running", "paused", "resumed", "success", "failed", "aborted"] },
+          "reason": { "type": ["string", "null"] },
+          "by": { "type": ["string", "null"] }
+        }
+      }
+    },
+    "human_decisions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "action"],
+        "properties": {
+          "id": { "type": "string" },
+          "at": { "type": ["string", "null"] },
+          "step_id": { "type": ["integer", "null"] },
+          "action": { "enum": ["retry", "skip", "abort", "manual_fix", "resume", "other"] },
+          "reason": { "type": ["string", "null"] },
+          "operator": { "type": ["string", "null"] },
+          "outcome": { "type": ["string", "null"] }
         }
       }
     },
@@ -55,7 +139,9 @@
       "properties": {
         "steps": { "type": "integer" },
         "screenshots": { "type": "integer" },
-        "missing_screenshots": { "type": "array", "items": { "type": "string" } }
+        "missing_screenshots": { "type": "array", "items": { "type": "string" } },
+        "anomalies": { "type": "integer" },
+        "human_decisions": { "type": "integer" }
       }
     }
   }
